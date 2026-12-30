@@ -41,6 +41,9 @@ MARKER = ".card-import"  # folder in DEST; missing = the drive isn't mounted, so
 CHUNK = 8 * 1024 * 1024
 SMALL = 10 * 1024 * 1024  # files below this are always re-hashed, even if seen before
 PIRONMAN = "http://127.0.0.1:34001/api/v1.0"
+I2C_BUS = int(os.environ.get("CARD_IMPORT_I2C_BUS", "1"))
+FONTS = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
 FOOTAGE = (".insv", ".insp", ".lrv")
 
 log = logging.getLogger("card-import")
@@ -56,6 +59,66 @@ class Stopped(Exception):
 
 
 # ---------------------------------------------------------------- screen
+
+class Oled:
+    """The Pironman 5's 128x64 SSD1306 screen on I2C. Needs Pillow and smbus2."""
+    ADDRESS = 0x3C
+    SETUP = (0xAE, 0xD5, 0x80, 0xA8, 0x3F, 0xD3, 0x00, 0x40, 0x8D, 0x14, 0x20, 0x00, 0xA1, 0xC8,
+             0xDA, 0x12, 0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6, 0xAF)
+
+    def __init__(self, rotation=0):
+        try:
+            from smbus2 import SMBus
+        except ImportError:  # installed without Docker: Pironman's own Python has both libraries
+            sys.path += glob.glob("/opt/pironman5/venv/lib/python3*/site-packages")
+            from smbus2 import SMBus
+        self.rotation = rotation
+        self.bus = SMBus(I2C_BUS)
+        self.command(*self.SETUP)
+
+    def command(self, *codes):
+        for code in codes:
+            self.bus.write_byte_data(self.ADDRESS, 0x00, code)
+
+    def show(self, image):
+        px = image.rotate(self.rotation).load()
+        data = [sum(1 << bit for bit in range(8) if px[x, page * 8 + bit])
+                for page in range(8) for x in range(128)]
+        self.command(0x21, 0, 127, 0x22, 0, 7)
+        for i in range(0, len(data), 16):
+            self.bus.write_i2c_block_data(self.ADDRESS, 0x40, data[i:i + 16])
+
+    def close(self):
+        self.bus.close()
+
+
+def render(title, big, detail="", percent=None):
+    """Draw one screen as a 128x64 black and white picture."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    def font(size):
+        for path in FONTS:
+            if os.path.exists(path):
+                return ImageFont.truetype(path, size)
+        return ImageFont.load_default(size)
+
+    image = Image.new("1", (128, 64))
+    d = ImageDraw.Draw(image)
+    d.fontmode = "1"
+
+    def line(text, y, sizes, fill=1):
+        f = next((f for f in map(font, sizes) if d.textlength(text, font=f) <= 126), font(sizes[-1]))
+        d.text((64, y), text, font=f, fill=fill, anchor="mm")
+
+    d.rectangle((0, 0, 127, 13), fill=1)
+    line(title, 7, (10, 9), fill=0)
+    line(big, 26 if percent is not None else 32, (15, 14, 13, 12, 11, 10, 9))
+    if percent is not None:
+        d.rectangle((0, 37, 127, 46), outline=1)
+        d.rectangle((0, 37, int(127 * min(percent, 100) / 100), 46), fill=1)
+    line(detail, 56, (10, 9, 8))
+    return image
+
 
 class Screen:
     """Borrows the Pironman OLED: turns its stats page off, draws ours, then gives it back."""
@@ -96,15 +159,7 @@ class Screen:
             open(self.flag, "w").close()
             self._api("set-oled-enable", {"enable": False})
             time.sleep(1.5)  # let Pironman's last delayed draw finish
-            for p in glob.glob("/opt/pironman5/venv/lib/python3*/site-packages"):
-                if p not in sys.path:
-                    sys.path.append(p)
-            from pm_auto.ssd1306 import SSD1306
-            dev = SSD1306()
-            if not dev.is_ready():
-                raise RuntimeError("OLED not found")
-            dev.set_rotation(system.get("oled_rotation", 0))
-            self.dev = dev
+            self.dev = Oled(system.get("oled_rotation", 0))
             self.done.clear()
             self.thread = threading.Thread(target=self._loop, daemon=True)
             self.thread.start()
@@ -124,29 +179,18 @@ class Screen:
             if now is None or now == last:
                 continue
             try:
-                self._draw(*now)
+                self.dev.show(render(*now))
                 last = now
             except Exception as e:
                 log.warning("screen: %s", e)
                 self.done.wait(5)
-
-    def _draw(self, title, big, detail, percent):
-        d = self.dev
-        d.clear()
-        d.draw.rectangle((0, 0, 127, 11), outline=1, fill=1)
-        d.draw_text(title, 64, 1, fill=0, align="center")
-        font = d.font_12 if d.font_12.getlength(big) <= 128 else d.font_8
-        d.draw.text((64 - font.getlength(big) / 2, 17), big, font=font, fill=1)
-        if percent is not None:
-            d.draw_bar_graph_horizontal(percent, 0, 37, 127, 9)
-        d.draw_text(detail, 64, 52, align="center")
-        d.display()
 
     def give_back(self):
         if self.thread:
             self.done.set()
             self.thread.join(5)
             self.thread = None
+            self.dev.close()
             self.lines = None
         self.recover()
 
@@ -408,20 +452,35 @@ class Importer:
 
 # ---------------------------------------------------------------- card slot
 
-def find_card():
+def probe(dev):
+    """{TYPE, LABEL, UUID, ...} read from the device itself (lsblk needs udev, which containers lack)."""
+    out = subprocess.run(["blkid", "-p", "-o", "export", dev], capture_output=True, text=True, timeout=30)
+    pairs = (line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
+    return {k: re.sub(r"\\(.)", r"\1", v) for k, v in pairs}
+
+
+def mounted():
+    with open("/proc/self/mounts") as f:
+        return {line.split()[0] for line in f}
+
+
+def find_card(sys_block="/sys/block"):
     """(device, filesystem id, label) of the camera card's partition in the SD slot, or None."""
-    out = subprocess.run(["lsblk", "-J", "-b", "-o", "PATH,FSTYPE,LABEL,UUID,MOUNTPOINT"],
-                         capture_output=True, text=True, timeout=30)
-    if out.returncode:
-        return None
-    todo = list(json.loads(out.stdout)["blockdevices"])
-    while todo:
-        d = todo.pop(0)
-        todo += d.get("children", [])
-        # exFAT/FAT only: even a read-only mount of ext4 can write to the card (journal replay).
-        if re.fullmatch(r"/dev/mmcblk\d+(p\d+)?", d["path"]) and d["fstype"] in ("exfat", "vfat") \
-                and not d["mountpoint"]:
-            return d["path"], d["uuid"] or "no-id", d["label"] or ""
+    for disk in sorted(glob.glob(f"{sys_block}/mmcblk[0-9]*")):
+        name = os.path.basename(disk)
+        if not re.fullmatch(r"mmcblk\d+", name):
+            continue  # eMMC boot areas
+        parts = sorted(os.path.basename(p) for p in glob.glob(f"{disk}/{name}p[0-9]*")) or [name]
+        found = {f"/dev/{p}": probe(f"/dev/{p}") for p in parts}
+        # A card with other filesystems holds an operating system, maybe the one we run on. Besides,
+        # even a read-only mount of ext4 can write to the card (journal replay).
+        if any(i.get("TYPE") not in ("exfat", "vfat", None) for i in found.values()):
+            continue
+        if mounted() & set(found):
+            continue
+        for dev, info in found.items():
+            if info.get("TYPE"):
+                return dev, info.get("UUID", "no-id"), info.get("LABEL", "")
     return None
 
 

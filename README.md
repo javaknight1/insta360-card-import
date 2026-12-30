@@ -26,11 +26,37 @@ both are kept. A card you didn't wipe only has its new files copied.
 
 ## Requirements
 
-- Linux with systemd and Python 3.9 or newer (no Python packages needed)
+- Linux on arm64 or amd64, with Docker (or with systemd and Python 3.9 or newer)
 - A built-in SD slot (`/dev/mmcblk*`) and a system that runs from another disk. USB card readers aren't supported yet.
 - Optional: a Pironman 5 case with SunFounder's `pironman5` software, for the screen. Without it, progress goes to the log.
 
-## Install
+## Install with Docker
+
+1. Create the folder on your drive. The hidden `.card-import` folder tells the service that the right drive is mounted:
+
+   ```bash
+   mkdir -p /mnt/media/insta360/.card-import
+   ```
+
+2. Get [docker-compose.yml](docker-compose.yml) and change `/mnt/media/insta360` to your folder:
+
+   ```bash
+   curl -O https://raw.githubusercontent.com/javaknight1/insta360-card-import/main/docker-compose.yml
+   ```
+
+3. Start it. **If a card is already in the slot, the import starts right away.**
+
+   ```bash
+   docker compose up -d
+   ```
+
+Docker keeps it running and starts it at boot. Watch it with `docker logs -f card-import`; update with
+`docker compose pull && docker compose up -d`.
+
+It isn't a `privileged` container, but mounting cards needs the powerful `SYS_ADMIN` permission and your `/dev` folder. The compose
+file explains each permission.
+
+## Install without Docker
 
 ```bash
 git clone https://github.com/javaknight1/insta360-card-import.git
@@ -38,32 +64,39 @@ cd insta360-card-import
 sudo bash install.sh /mnt/media/insta360
 ```
 
-Use a folder on your own drive. **If a card is already in the slot, the import starts right away.** To update, `git pull` and run the
-same command again. Watch it with `sudo journalctl -u card-import -f`.
+This sets up a systemd service. To update, `git pull` and run the same command again. Watch it with
+`sudo journalctl -u card-import -f`. The screen uses the Python libraries that come with the Pironman software.
 
-### Phone alerts (optional)
+Run one or the other, not both.
 
-Create `/etc/card-import.env` with an [ntfy](https://ntfy.sh) topic, then run `sudo systemctl restart card-import`:
+## Settings
 
-```
-NTFY_URL=https://ntfy.example.com/my-topic
-NTFY_TOKEN=only-if-your-topic-needs-one
-```
+All optional. In `docker-compose.yml`, or in `/etc/card-import.env` without Docker (then `sudo systemctl restart card-import`):
+
+| Setting | Default | |
+|---|---|---|
+| `NTFY_URL`, `NTFY_TOKEN` | none | phone alerts through an [ntfy](https://ntfy.sh) topic, e.g. `https://ntfy.example.com/my-topic` |
+| `CARD_IMPORT_UID`, `CARD_IMPORT_GID` | 1000 | who owns the copies |
+| `CARD_IMPORT_RESERVE_GB` | 50 | space to always keep free on the drive |
+| `CARD_IMPORT_I2C_BUS` | 1 | the screen's I2C bus |
 
 ## Good to know
 
 - Verifying reads the whole card again, so an import takes about twice as long as the copy alone.
-- It keeps 50 GB free on the drive (`CARD_IMPORT_RESERVE_GB` in `/etc/card-import.env`).
 - Don't delete the `.card-import` folder in the destination. It holds the index of verified files, and if it's missing the service
   refuses to copy, in case the drive isn't mounted.
-- It runs as root, which mounting needs, but systemd limits what it can write to.
-- If the Pironman stats page doesn't come back: `sudo python3 /usr/local/lib/card-import/card_import.py --restore-screen`
+- If the Pironman stats page doesn't come back, restart the service, or turn the OLED on in the Pironman dashboard.
 
-**Uninstall** (your footage stays): `sudo systemctl disable --now card-import`, then delete
+**Uninstall** (your footage stays): `docker compose down`, or without Docker `sudo systemctl disable --now card-import`, then delete
 `/etc/systemd/system/card-import.service` and `/usr/local/lib/card-import`.
 
 ## Development
 
 `python3 -m unittest test_card_import` on Linux; it only uses temporary folders.
 
-MIT license. The screen support loads SunFounder's separately installed `pm_auto` (GPL-2.0), which isn't included here.
+Releases: push a tag like `v0.2.0`. GitHub then runs the tests, publishes the image for arm64 and amd64 to
+`ghcr.io/javaknight1/insta360-card-import` and writes the release notes.
+
+## License
+
+MIT

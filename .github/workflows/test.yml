@@ -1,11 +1,19 @@
 name: test
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
 permissions:
   contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: python3 -m unittest -v test_card_import
-      - run: bash -n install.sh
+      - run: bash -n install.sh && docker compose config -q
+      - name: Build the image and run the tests in it
+        run: |
+          docker build -t card-import:test .
+          docker run --rm --entrypoint python3 -v "$PWD:/src:ro" -w /src card-import:test -B -m unittest -v test_card_import

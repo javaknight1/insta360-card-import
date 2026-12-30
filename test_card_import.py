@@ -124,6 +124,42 @@ class ImportTest(unittest.TestCase):
             self.assertFalse(c.is_insta360(t, "EOS_DIGITAL"))
             self.assertTrue(c.is_insta360(t, "Insta360 X5"))
 
+    def find(self, mounts=(), **parts):
+        """parts: mmcblk0p1="exfat" and so on."""
+        with tempfile.TemporaryDirectory() as t:
+            for p in parts:
+                os.makedirs(f"{t}/{p.rsplit('p', 1)[0]}/{p}")
+            with mock.patch.object(c, "mounted", lambda: set(mounts)), \
+                    mock.patch.object(c, "probe", lambda d: {"TYPE": parts[d[5:]], "UUID": "U", "LABEL": "X"}):
+                return c.find_card(t)
+
+    def test_slot(self):
+        self.assertEqual(self.find(mmcblk0p1="exfat"), ("/dev/mmcblk0p1", "U", "X"))
+        self.assertEqual(self.find(sda1="exfat"), None)
+        self.assertEqual(self.find(mmcblk0p1="vfat", mmcblk0p2="ext4"), None)
+        self.assertEqual(self.find(["/dev/mmcblk0p1"], mmcblk0p1="exfat"), None)
+        self.assertEqual(self.find(mmcblk0p1="vfat", mmcblk0p2="ext4", mmcblk1p1="exfat"),
+                         ("/dev/mmcblk1p1", "U", "X"))
+        self.assertEqual(self.find(), None)
+
+    def test_probe_unescapes_labels(self):
+        out = mock.Mock(stdout="TYPE=exfat\nLABEL=Insta360\\ X5\n")
+        with mock.patch.object(c.subprocess, "run", return_value=out):
+            self.assertEqual(c.probe("/dev/x"), {"TYPE": "exfat", "LABEL": "Insta360 X5"})
+
+
+class ScreenTest(unittest.TestCase):
+    def test_render(self):
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            self.skipTest("no Pillow")
+        for args in (("INSTA360 IMPORT", "Copying 43%", "12 min left", 43),
+                     ("ALL VERIFIED", "SAFE TO REMOVE", "397 files, 393 new"),
+                     ("DON'T WIPE CARD", "Card pulled early", "Reinsert to continue")):
+            image = c.render(*args)
+            self.assertEqual((image.size, image.mode), ((128, 64), "1"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,30 @@
+services:
+  card-import:
+    image: ghcr.io/javaknight1/insta360-card-import:latest
+    container_name: card-import
+    restart: unless-stopped
+    stop_grace_period: 60s
+    network_mode: host # to reach the Pironman software on 127.0.0.1:34001
+    volumes:
+      - /mnt/media/insta360:/footage # change the left side to a folder on your drive
+      - state:/var/lib/card-import
+      - /dev:/dev # cards come and go, so a fixed device list doesn't work
+    environment:
+      CARD_IMPORT_UID: 1000 # who owns the copies
+      CARD_IMPORT_GID: 1000
+      NTFY_URL: ${NTFY_URL:-} # optional phone alerts
+      NTFY_TOKEN: ${NTFY_TOKEN:-}
+    tmpfs:
+      - /run
+    read_only: true
+    # Only what's needed to mount a card read-only and to draw on the screen; not "privileged".
+    cap_drop: [ALL]
+    cap_add: [SYS_ADMIN, CHOWN, DAC_OVERRIDE, FOWNER]
+    device_cgroup_rules:
+      - "b 179:* r" # SD cards, read-only
+      - "c 89:* rw" # I2C, for the screen
+    security_opt:
+      - apparmor:unconfined # Docker's default profile blocks mounting
+
+volumes:
+  state:
