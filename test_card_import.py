@@ -62,6 +62,52 @@ class ImportTest(unittest.TestCase):
         with open(self.out("DCIM/Camera01/LRV_1.lrv"), "rb") as f:
             self.assertEqual(f.read(), b"b" * 1000)
 
+    def test_same_video_under_another_name_is_kept_once(self):
+        self.imp().run()
+        os.unlink(self.src + "/DCIM/Camera01/VID_1.insv")
+        self.put("DCIM/Camera02/VID_9.insv", b"a" * (12 * 1024 * 1024))
+        res = self.imp("B").run()
+        self.assertEqual((res["new"], res["duplicates"]), (0, 4))  # 3 small ones by name
+        self.assertFalse(os.path.exists(self.out("DCIM/Camera02/VID_9.insv")))
+        self.assertTrue(os.path.exists(self.out("DCIM/Camera01/VID_1.insv")))
+        again = self.imp("B").run()
+        self.assertEqual((again["new"], again["duplicates"]), (0, 0))
+
+    def test_duplicates_on_one_card(self):
+        self.put("DCIM/Camera01/VID_2.insv", b"a" * (12 * 1024 * 1024))
+        self.put("MISC/Camera01/y.pb", b"")  # tiny look-alikes are all kept
+        res = self.imp().run()
+        self.assertEqual((res["files"], res["new"], res["duplicates"]), (6, 5, 1))
+        self.assertTrue(os.path.exists(self.out("MISC/Camera01/y.pb")))
+
+    def test_damaged_original_is_not_trusted_as_duplicate(self):
+        self.imp().run()
+        with open(self.out("DCIM/Camera01/VID_1.insv"), "r+b") as f:
+            f.write(b"X")
+        os.unlink(self.src + "/DCIM/Camera01/VID_1.insv")
+        self.put("DCIM/Camera02/VID_9.insv", b"a" * (12 * 1024 * 1024))
+        res = self.imp("B").run()
+        self.assertEqual((res["new"], res["duplicates"]), (1, 3))
+        with open(self.out("DCIM/Camera02/VID_9.insv"), "rb") as f:
+            self.assertEqual(f.read(1), b"a")
+
+    def test_failed_check_leaves_shared_copy_in_place(self):
+        self.imp().run()
+        os.unlink(self.src + "/DCIM/Camera01/VID_1.insv")
+        self.put("DCIM/Camera02/VID_9.insv", b"a" * (12 * 1024 * 1024))
+        real, hits = c.Importer.verify, []
+
+        def flaky(this, rel, *a):
+            if rel.endswith("VID_9.insv") and not hits:
+                hits.append(1)
+                return False
+            return real(this, rel, *a)
+        with mock.patch.object(c.Importer, "verify", flaky):
+            res = self.imp("B").run()
+        self.assertEqual((hits, res["duplicates"]), ([1], 4))
+        self.assertTrue(os.path.exists(self.out("DCIM/Camera01/VID_1.insv")))
+        self.assertFalse([n for n in os.listdir(self.out("DCIM/Camera01")) if ".bad-" in n])
+
     def test_corrupted_copy_is_caught_and_redone(self):
         i, real, hits = self.imp(), c.Importer.copy, []
 

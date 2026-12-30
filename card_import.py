@@ -278,6 +278,7 @@ class Importer:
             verified INTEGER, at TEXT, PRIMARY KEY(card, path, size, mtime))""")
         self.db.commit()
         self.started = self.done = self.total = 0
+        self.duplicates = set()
 
     def close(self):
         self.db.close()
@@ -303,6 +304,26 @@ class Importer:
             return os.stat(os.path.join(self.root, dest)).st_size == size
         except FileNotFoundError:
             return False
+
+    def duplicate(self, rel, size, sha):
+        """Archive path of an intact copy with the same content under another name, or None.
+
+        Small files are exempt: a camera writes many tiny or empty ones that are alike but belong to
+        different recordings.
+        """
+        if size < SMALL:
+            return None
+        own = os.path.join(self.folder, rel)
+        for (dest,) in self.db.execute("SELECT DISTINCT dest FROM files WHERE sha256=? AND size=? "
+                                       "AND dest<>?", (sha, size, own)).fetchall():
+            if self.dest_ok(dest, size) and hash_file(os.path.join(self.root, dest)) == sha:
+                return dest
+        return None
+
+    def shared(self, rel, meta, dest):
+        """Does another indexed file rely on this archive copy?"""
+        return self.db.execute("SELECT 1 FROM files WHERE dest=? AND NOT (card=? AND path=? AND size=? "
+                               "AND mtime=?)", (dest, self.card, rel, *meta)).fetchone() is not None
 
     def progress(self, title, total):
         self.title, self.total, self.done, self.started = title, total, 0, time.monotonic()
@@ -365,16 +386,24 @@ class Importer:
             os.utime(part, ns=(meta[1], meta[1]))
             self.chown(part)
             sha = h.hexdigest()
+            twin = self.duplicate(rel, meta[0], sha)
+            if twin:
+                os.unlink(part)
+                log.info("duplicate, not kept twice: %s = %s", rel, twin)
+                self.duplicates.add(rel)
+                return sha, twin
             final = want
             if os.path.lexists(final):
                 if os.path.getsize(final) == meta[0] and hash_file(final) == sha:
                     os.unlink(part)
+                    self.duplicates.add(rel)
                     return sha, os.path.relpath(final, self.root)
                 stem, ext = os.path.splitext(want)
                 final = f"{stem}~{sha[:8]}{ext}"
                 if os.path.lexists(final):
                     if os.path.getsize(final) == meta[0] and hash_file(final) == sha:
                         os.unlink(part)
+                        self.duplicates.add(rel)
                         return sha, os.path.relpath(final, self.root)
                     raise ImportFailed("Name clash on drive")
             os.rename(part, final)
@@ -431,7 +460,8 @@ class Importer:
                 # The bad copy stays on the drive under a clear name; nothing is thrown away.
                 log.error("checksum mismatch (try %d): %s", attempt, rel)
                 full = os.path.join(self.root, dest)
-                os.rename(full, f"{full}.bad-{int(time.time())}-{attempt}")
+                if not self.shared(rel, files[rel], dest):
+                    os.rename(full, f"{full}.bad-{int(time.time())}-{attempt}")
                 self.forget(rel, files[rel])
                 if attempt == 3:
                     raise ImportFailed("Checksum mismatch")
@@ -447,7 +477,9 @@ class Importer:
             row = self.row(rel, meta)
             if not (row and row[2] and self.dest_ok(row[1], meta[0])):
                 raise ImportFailed("A file is missing")
-        return {"files": len(files), "bytes": size, "new": new, "new_bytes": need}
+        dup = sum(files[r][0] for r in self.duplicates)
+        return {"files": len(files), "bytes": size, "new": new - len(self.duplicates),
+                "new_bytes": need - dup, "duplicates": len(self.duplicates)}
 
 
 # ---------------------------------------------------------------- card slot
@@ -526,6 +558,8 @@ def handle(dev, card_id, label, screen):
         mins = (time.monotonic() - t0) / 60
         text = (f"{res['files']} files ({human(res['bytes'])}) on the card, all verified. "
                 f"{res['new']} new ({human(res['new_bytes'])}), {mins:.0f} min.")
+        if res["duplicates"]:
+            text += f" {res['duplicates']} duplicates skipped."
         log.info("SAFE TO REMOVE: %s", text)
         screen.show("ALL VERIFIED", "SAFE TO REMOVE", f"{res['files']} files, {res['new']} new")
         notify("Insta360 card imported: safe to remove", text)

@@ -17,6 +17,10 @@ Pironman 5 case's screen until it says **SAFE TO REMOVE**.
 Pull the card halfway and it continues next time. A file on the drive is never overwritten: same name but different content means
 both are kept. A card you didn't wipe only has its new files copied.
 
+**Duplicates are skipped.** A video that is already on the drive under another name, in another folder or from another card isn't
+kept twice: its checksum must match, and the existing copy is read again first. Files under 10 MB are always kept, because cameras
+write many tiny ones that look the same but belong to different recordings.
+
 | Screen | Meaning |
 |---|---|
 | `Copying 43%`, `Verifying 80%` | Working |
