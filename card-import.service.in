@@ -2,7 +2,6 @@
 [Unit]
 Description=Import Insta360 SD cards to @DEST@
 RequiresMountsFor=@DEST@
-After=pironman5.service
 
 [Service]
 ExecStart=/usr/bin/python3 -u /usr/local/lib/card-import/card_import.py
