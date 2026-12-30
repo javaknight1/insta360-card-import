@@ -1,0 +1,32 @@
+# Template: install.sh fills in the @...@ values and copies it to /etc/systemd/system/.
+[Unit]
+Description=Import Insta360 SD cards to @DEST@
+RequiresMountsFor=@DEST@
+After=pironman5.service
+
+[Service]
+ExecStart=/usr/bin/python3 -u /usr/local/lib/card-import/card_import.py
+ExecStopPost=/usr/bin/python3 /usr/local/lib/card-import/card_import.py --restore-screen
+# Optional phone alerts: NTFY_URL and NTFY_TOKEN. Optional: CARD_IMPORT_RESERVE_GB (default 50).
+Environment=CARD_IMPORT_DEST=@DEST@ CARD_IMPORT_UID=@UID@ CARD_IMPORT_GID=@GID@
+EnvironmentFile=-/etc/card-import.env
+Restart=always
+RestartSec=10
+TimeoutStopSec=60
+RuntimeDirectory=card-import
+StateDirectory=card-import
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+MemoryHigh=1500M
+
+# Root only to mount the card. It can write to the Insta360 folder and nowhere else.
+PrivateMounts=yes
+ProtectSystem=strict
+ReadWritePaths=@DEST@
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
